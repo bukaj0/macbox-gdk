@@ -25,8 +25,38 @@ sh "$root/tools/macos/profile-harness.sh" --analyze "$run" > /dev/null
 [ -f "$run/report.md" ] || fail "profile-harness.sh wrote no report.md"
 
 got=$(sh "$bench" --rows "$run" | tail -n 1)
-want='| lbl-scene-1 | abc1234 | 22.00 | 22.00 | 53.0 | 61.0 | 200.0 | 4 | 42.00 | 600.0 | 1400 | 1 |'
+want='| lbl-scene-1 | abc1234 | 22.00 | 22.00 | 53.0 | 61.0 | 200.0 | 4 | 42.00 | 600.0 | 1400 | >=1 |'
 [ "$got" = "$want" ] || fail "row from the harness report: got '$got', want '$want'"
+
+# The summary counter can exceed throttled diagnostic lines. Other Metal
+# command-buffer errors may have labels or no serial and must not disappear.
+signals="$tmp/lbl-signals-1"
+mkdir -p "$signals"
+cp "$run/report.md" "$signals/report.md"
+cat > "$signals/run.log" <<'EOF'
+INFO gdk_gpu::metal: metal frame summary fps=20 gpu_errors=12
+macbox_metal: command buffer 7 (submit#7) failed: code 3
+EOF
+case "$(sh "$bench" --rows "$signals" | tail -n 1)" in *'| >=12 |') ;; *) fail "lost cumulative GPU errors" ;; esac
+cat > "$signals/run.log" <<'EOF'
+INFO gdk_gpu::metal: metal frame summary fps=20 gpu_errors=0
+macbox_metal: command buffer 7 (submit#7) failed: code 3
+macbox_metal: present command buffer failed: code 3
+EOF
+case "$(sh "$bench" --rows "$signals" | tail -n 1)" in *'| >=2 |') ;; *) fail "lost labelled or present GPU errors" ;; esac
+cat > "$signals/run.log" <<'EOF'
+INFO gdk_gpu::metal: metal frame summary fps=20 gpu_errors=0
+macbox_metal: Insufficient Memory
+EOF
+case "$(sh "$bench" --rows "$signals" | tail -n 1)" in *'| unknown |') ;; *) fail "a memory warning cannot establish zero errors" ;; esac
+cat > "$signals/run.log" <<'EOF'
+macbox_metal: macOS revoked this process's GPU access
+EOF
+case "$(sh "$bench" --rows "$signals" | tail -n 1)" in *'| >=1 |') ;; *) fail "lost GPU access revocation" ;; esac
+echo 'INFO gdk_gpu::metal: metal frame summary fps=20 gpu_errors=0' > "$signals/run.log"
+case "$(sh "$bench" --rows "$signals" | tail -n 1)" in *'| 0 |') ;; *) fail "lost an observed zero-error counter" ;; esac
+: > "$signals/run.log"
+case "$(sh "$bench" --rows "$signals" | tail -n 1)" in *'| unknown |') ;; *) fail "an absent error counter is not zero" ;; esac
 
 # A run without frames still gets a row, marked as such.
 empty="$tmp/lbl-empty-1"

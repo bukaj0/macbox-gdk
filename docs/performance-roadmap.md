@@ -147,3 +147,5 @@ Run each build the same way and compare the tables. Average FPS hides camera cut
 **Acceptance criteria for merging a performance change:**
 - All unit, clippy, policy, and live `test-metal.sh` checks pass (`0` failures, `0` skips).
 - Warm-cache (`cached=false == 0`) autonomous benchmark shows measurable improvement in `CB wall`, `p95`/`p99` frame time, or `res`/`dev` memory **with `gpu_errors == 0`**.
+
+The scene runner reports GPU errors as a lower bound: it uses the larger of the cumulative frame-summary counter and the number of logged command-buffer failures, which can overlap or be rate-limited. `unknown` means no counter was recorded or an insufficient-memory warning makes the result uncertain; it is not evidence of zero errors.

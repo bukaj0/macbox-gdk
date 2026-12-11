@@ -26,6 +26,8 @@ set -eu
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 
 # row <run dir>: one Markdown row from a harness report.md and run.log.
+# The summary counter and logged failures may overlap, and error messages can
+# be rate-limited, so report the maximum as a lower bound rather than sum them.
 row() {
     awk -v dir="$1" '
         # val(key): the number after the regex `key` on the current line, e.g. val("p95") for "p95 `53.5`".
@@ -41,16 +43,26 @@ row() {
         f == 1 && /\*\*Total CB wall:\*\*/ { cb = val("wall:[*][*]") }
         f == 1 && /\*\*Barriers\/frame:\*\*/ { bar = val("compute") }
         f == 1 && /\*\*Calls\/frame:\*\*/ { work = sprintf("%.0f", val("draws") + val("mesh")) }
-        f == 2 && /command buffer [0-9]+ failed/ { err++ }
+        f == 2 && /metal frame summary/ && match($0, /gpu_errors=[0-9]+/) {
+            count = substr($0, RSTART + 11, RLENGTH - 11) + 0
+            if (count > max_errors) max_errors = count
+            saw_counter = 1
+        }
+        f == 2 && /command buffer ([0-9]+( \(.*\))? )?failed/ { error_lines++ }
+        f == 2 && /macOS revoked this process.s GPU access/ { revoked = 1 }
+        f == 2 && /Insufficient Memory/ { memory_warning = 1 }
         END {
             n = split(dir, p, "/"); name = p[n]
-            if (avg == "") { printf "| %s | %s | no frames |  |  |  |  |  |  |  |  | %d |\n", name, head, err; exit }
-            printf "| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %d |\n", name, head, avg, mn, p95, p99, mx, stalls, cb, bar, work, err
+            errors = max_errors > error_lines ? max_errors : error_lines
+            if (revoked && errors == 0) errors = 1
+            err = errors > 0 ? ">=" errors : (saw_counter && !memory_warning ? "0" : "unknown")
+            if (avg == "") { printf "| %s | %s | no frames |  |  |  |  |  |  |  |  | %s |\n", name, head, err; exit }
+            printf "| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |\n", name, head, avg, mn, p95, p99, mx, stalls, cb, bar, work, err
         }' "$1/report.md" "$1/run.log"
 }
 
 header() {
-    echo "| run | commit | FPS avg | FPS min | p95 ms | p99 ms | worst ms | stalls >100ms | CB wall ms | compute barriers | draws+mesh | GPU errors |"
+    echo "| run | commit | FPS avg | FPS min | p95 ms | p99 ms | worst ms | stalls >100ms | CB wall ms | compute barriers | draws+mesh | GPU errors (lower bound) |"
     echo "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
 }
 
