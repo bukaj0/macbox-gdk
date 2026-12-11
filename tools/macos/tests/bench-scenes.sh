@@ -38,6 +38,90 @@ case "$(sh "$bench" --rows "$empty" | tail -n 1)" in
     *) fail "a run without frames is not marked 'no frames'" ;;
 esac
 
+# A collision in a later run must be detected before restoring any saves,
+# running the harness, or overwriting earlier results. Use a fake harness so
+# the test never starts a title or alters a real profile.
+fake="$tmp/fake-source"
+mkdir -p "$fake/tools/macos" "$tmp/collision-scenes/a/data.clean/title" "$tmp/collision-scenes/b/data.clean/title"
+: > "$fake/.macbox-root"
+cp "$bench" "$fake/tools/macos/bench-scenes.sh"
+cat > "$fake/tools/macos/profile-harness.sh" <<'EOF'
+#!/bin/sh
+echo called > "$TEST_HARNESS_CALLED"
+EOF
+for kind in run console report rows; do
+    data="$tmp/collision-data-$kind"; out="$tmp/collision-out-$kind"
+    mkdir -p "$data/title" "$out"
+    printf 'original\n' > "$data/title/save"
+    printf 'replacement\n' > "$tmp/collision-scenes/a/data.clean/title/save"
+    case "$kind" in
+        run) mkdir -p "$out/lbl-b-1"; sentinel="$out/lbl-b-1/keep" ;;
+        console) sentinel="$out/lbl-b-1.console.log" ;;
+        report) sentinel="$out/lbl.md" ;;
+        rows) sentinel="$out/.lbl.rows" ;;
+    esac
+    printf 'previous\n' > "$sentinel"
+    called="$tmp/called-$kind"
+    if TEST_HARNESS_CALLED="$called" sh "$fake/tools/macos/bench-scenes.sh" --scenes "$tmp/collision-scenes" --data-dir "$data" --out "$out" --label lbl --runs 1 -- t.exe > /dev/null 2> "$tmp/err"; then
+        fail "accepted existing $kind output"
+    fi
+    [ "$(cat "$data/title/save")" = original ] || fail "changed data before rejecting $kind collision"
+    [ "$(cat "$sentinel")" = previous ] || fail "overwrote existing $kind output"
+    [ ! -e "$called" ] || fail "started a harness before rejecting $kind collision"
+    [ ! -e "$out/lbl-a-1" ] || fail "started an earlier run before rejecting $kind collision"
+done
+
+# Restoring a scene over itself must fail before deleting the source.
+overlap="$tmp/overlap"
+mkdir -p "$overlap/scenes/a/data.clean/title"
+printf 'source\n' > "$overlap/scenes/a/data.clean/title/save"
+for data in "$overlap/scenes/a/data.clean" "$overlap"; do
+    if TEST_HARNESS_CALLED="$tmp/overlap-called" sh "$fake/tools/macos/bench-scenes.sh" --scenes "$overlap/scenes" --data-dir "$data" --out "$tmp/overlap-out" --label overlap --runs 1 -- t.exe > /dev/null 2> "$tmp/err"; then
+        fail "accepted overlapping scene and data directories"
+    fi
+    [ "$(cat "$overlap/scenes/a/data.clean/title/save")" = source ] || fail "altered the source save"
+    [ ! -e "$tmp/overlap-called" ] || fail "started a harness with overlapping directories"
+done
+
+data="$tmp/output-overlap-data"
+mkdir -p "$data/title"
+printf 'original\n' > "$data/title/save"
+for out in "$data/results" "$tmp/collision-scenes/results"; do
+    if TEST_HARNESS_CALLED="$tmp/output-overlap-called" sh "$fake/tools/macos/bench-scenes.sh" --scenes "$tmp/collision-scenes" --data-dir "$data" --out "$out" --label overlap --runs 1 -- t.exe > /dev/null 2> "$tmp/err"; then
+        fail "accepted output inside scene or data directories"
+    fi
+    [ "$(cat "$data/title/save")" = original ] || fail "altered data before rejecting overlapping output"
+    [ ! -e "$tmp/output-overlap-called" ] || fail "started a harness with overlapping output"
+done
+
+links="$tmp/link-scenes"; data="$tmp/link-data"
+mkdir -p "$links/a/data.clean/title" "$data/title"
+printf 'original\n' > "$data/title/save"
+ln -s "$data/title/save" "$links/a/data.clean/title/shared"
+if TEST_HARNESS_CALLED="$tmp/link-called" sh "$fake/tools/macos/bench-scenes.sh" --scenes "$links" --data-dir "$data" --out "$tmp/link-out" --label link --runs 1 -- t.exe > /dev/null 2> "$tmp/err"; then
+    fail "accepted a symlink inside a scene save"
+fi
+[ "$(cat "$data/title/save")" = original ] || fail "altered data before rejecting a scene symlink"
+[ ! -e "$tmp/link-called" ] || fail "started a harness with a scene symlink"
+
+linked="$tmp/linked-scenes"; data="$tmp/linked-data"
+mkdir -p "$linked" "$data/scene/data.clean/title"
+printf 'source\n' > "$data/scene/data.clean/title/save"
+ln -s "$data/scene" "$linked/a"
+if TEST_HARNESS_CALLED="$tmp/linked-called" sh "$fake/tools/macos/bench-scenes.sh" --scenes "$linked" --data-dir "$data" --out "$tmp/linked-out" --label linked --runs 1 -- t.exe > /dev/null 2> "$tmp/err"; then
+    fail "accepted a scene symlink into the data directory"
+fi
+[ "$(cat "$data/scene/data.clean/title/save")" = source ] || fail "altered a linked source scene"
+[ ! -e "$tmp/linked-called" ] || fail "started a harness with a linked source scene"
+
+data="$tmp/fresh-data"; out="$tmp/fresh-output"; called="$tmp/called-fresh"
+mkdir -p "$data/title" "$out"
+printf 'original\n' > "$data/title/save"
+TEST_HARNESS_CALLED="$called" sh "$fake/tools/macos/bench-scenes.sh" --scenes "$tmp/collision-scenes" --data-dir "$data" --out "$out" --label fresh --runs 2 --only a -- t.exe > /dev/null
+[ "$(cat "$data/title/save")" = replacement ] || fail "did not restore the synthetic save"
+[ -e "$called" ] && [ -d "$out/fresh-a-1" ] && [ -d "$out/fresh-a-2" ] && [ -f "$out/fresh.md" ] || fail "fresh runs did not complete"
+[ ! -e "$out/.fresh.rows" ] || fail "temporary rows were not cleaned up"
+
 # Guards: saves stay outside the repository, and 'run' must not follow -- (the harness adds it).
 mkdir -p "$tmp/scenes" "$tmp/data"
 if sh "$bench" --scenes "$root/tools" --data-dir "$tmp/data" -- t.exe 2> "$tmp/err"; then fail "accepted scenes inside the repository"; fi

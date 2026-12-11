@@ -92,8 +92,62 @@ case "$LABEL" in */*|*" "*) echo "bench-scenes: --label takes no '/' or spaces" 
 [ -n "$OUT" ] || OUT="/tmp/macbox-bench-$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$OUT" "$DATA_DIR"
 
+# A restore must never remove its own source (or a parent of that source).
+scene_path=$(cd "$SCENES" && pwd -P)
+data_path=$(cd "$DATA_DIR" && pwd -P)
+out_path=$(cd "$OUT" && pwd -P)
+if [ "$scene_path" = / ] || [ "$data_path" = / ]; then
+    echo "bench-scenes: scene and data directories must be separate" >&2
+    exit 2
+fi
+case "$data_path/" in "$scene_path/"*) echo "bench-scenes: scene and data directories must be separate" >&2; exit 2 ;; esac
+case "$scene_path/" in "$data_path/"*) echo "bench-scenes: scene and data directories must be separate" >&2; exit 2 ;; esac
+case "$out_path/" in
+    "$scene_path/"*|"$data_path/"*) echo "bench-scenes: output must be outside scene and data directories" >&2; exit 2 ;;
+esac
+
 rows="$OUT/.$LABEL.rows"
-: > "$rows"
+# Refuse collisions for the entire plan before restoring any saves or running
+# anything. Reusing an output directory and label must not erase old results.
+for path in "$OUT/$LABEL.md" "$rows"; do
+    if [ -e "$path" ] || [ -L "$path" ]; then
+        echo "bench-scenes: output already exists: $path (choose another label or output directory)" >&2
+        exit 2
+    fi
+done
+for scene_dir in "$SCENES"/*/; do
+    scene=$(basename "$scene_dir")
+    [ -z "$ONLY" ] || [ "$scene" = "$ONLY" ] || continue
+    [ -d "$scene_dir/data.clean" ] || continue
+    scene_actual=$(cd "$scene_dir" && pwd -P)
+    [ "$scene_actual" != / ] || { echo "bench-scenes: a scene cannot be the filesystem root" >&2; exit 2; }
+    case "$scene_actual/" in "$data_path/"*) echo "bench-scenes: a scene resolves inside the data directory" >&2; exit 2 ;; esac
+    case "$data_path/" in "$scene_actual/"*) echo "bench-scenes: the data directory resolves inside a scene" >&2; exit 2 ;; esac
+    case "$out_path/" in "$scene_actual/"*) echo "bench-scenes: output resolves inside a scene" >&2; exit 2 ;; esac
+    links=$(find "$scene_dir/data.clean" -type l -print -quit) || {
+        echo "bench-scenes: cannot inspect $scene_dir/data.clean" >&2; exit 2;
+    }
+    if [ -n "$links" ]; then
+        echo "bench-scenes: $scene_dir/data.clean must not contain symlinks" >&2
+        exit 2
+    fi
+    n=1
+    while [ "$n" -le "$RUNS" ]; do
+        run="$OUT/$LABEL-$scene-$n"
+        for path in "$run" "$run.console.log"; do
+            if [ -e "$path" ] || [ -L "$path" ]; then
+                echo "bench-scenes: output already exists: $path (choose another label or output directory)" >&2
+                exit 2
+            fi
+        done
+        n=$((n + 1))
+    done
+done
+if ! (set -C; : > "$rows") 2>/dev/null; then
+    echo "bench-scenes: cannot reserve $rows (choose another label or output directory)" >&2
+    exit 2
+fi
+trap 'rm -f "$rows"' EXIT
 for scene_dir in "$SCENES"/*/; do
     scene=$(basename "$scene_dir")
     [ -z "$ONLY" ] || [ "$scene" = "$ONLY" ] || continue
@@ -102,6 +156,11 @@ for scene_dir in "$SCENES"/*/; do
     [ -f "$scene_dir/keys" ] && keys=$(tr -d '\n' < "$scene_dir/keys")
     n=1
     while [ "$n" -le "$RUNS" ]; do
+        run="$OUT/$LABEL-$scene-$n"
+        if ! mkdir "$run"; then
+            echo "bench-scenes: cannot reserve output directory $run" >&2
+            exit 2
+        fi
         # Restore only what the scene holds, leaving the data dir's other folders (caches) alone.
         for entry in "$scene_dir"data.clean/* "$scene_dir"data.clean/.[!.]*; do
             [ -e "$entry" ] || continue
@@ -109,8 +168,6 @@ for scene_dir in "$SCENES"/*/; do
             rm -rf "${DATA_DIR:?}/$name"
             cp -Rp "$entry" "$DATA_DIR/$name"
         done
-        run="$OUT/$LABEL-$scene-$n"
-        rm -rf "$run"
         echo "bench-scenes: $LABEL $scene run $n/$RUNS -> $run"
         MACBOX_DATA_DIR="$DATA_DIR" MACBOX_KEYS="$keys" \
             sh "$ROOT/tools/macos/profile-harness.sh" --stats "$STATS" --duration "$DURATION" --out "$run" -- "$@" \
@@ -122,8 +179,10 @@ for scene_dir in "$SCENES"/*/; do
     done
 done
 
-{ header; cat "$rows"; } > "$OUT/$LABEL.md"
-rm -f "$rows"
+if ! (set -C; { header; cat "$rows"; } > "$OUT/$LABEL.md"); then
+    echo "bench-scenes: cannot write $OUT/$LABEL.md without overwriting it" >&2
+    exit 2
+fi
 echo
 cat "$OUT/$LABEL.md"
 echo

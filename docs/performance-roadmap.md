@@ -115,6 +115,8 @@ Measured on an Apple M4 Pro (24 GiB unified memory, `balanced` preset, warm shad
 
 Before opening or merging any performance PR:
 
+For the scene runner, use separate scene, output and disposable data directories: matching entries in the data directory are replaced from `data.clean` before each run. Scene saves must not contain symlinks that could point back to live data. The tool refuses to overwrite an existing report or run; choose a fresh label or output directory.
+
 ```sh
 # 1. Asset policy, workspace tests, and strict clippy
 cargo xtask policy
