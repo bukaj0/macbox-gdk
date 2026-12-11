@@ -5,7 +5,9 @@
 set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/../../.." && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/macbox-bench-scenes.XXXXXX")
-trap 'rm -rf "$tmp"' EXIT
+inside="$root/target/bench-scenes-path-test-$$"
+[ ! -e "$inside" ] || { rm -rf "$tmp"; echo "temporary path already exists: $inside" >&2; exit 1; }
+trap 'rm -rf "$tmp" "$inside"' EXIT
 fail() { echo "bench-scenes: $*" >&2; exit 1; }
 bench="$root/tools/macos/bench-scenes.sh"
 
@@ -45,5 +47,20 @@ grep -q 'outside the repository' "$tmp/err" || fail "scenes inside the repositor
 if sh "$bench" --scenes "$tmp/scenes" --data-dir "$root/target" -- t.exe 2> "$tmp/err"; then fail "accepted a data dir inside the repository"; fi
 if sh "$bench" --scenes "$tmp/scenes" --data-dir "$tmp/data" -- run t.exe 2> "$tmp/err"; then fail "accepted 'run' after --"; fi
 grep -q "leave 'run' out" "$tmp/err" || fail "'run' after --: unexpected message: $(cat "$tmp/err")"
+
+# A path that does not exist yet, or that reaches any clone through a
+# symlink, must not be used for saves or runtime reports either.
+if sh "$bench" --scenes "$tmp/scenes" --data-dir "$inside/data" --out "$tmp/out-a" -- t.exe 2> "$tmp/err"; then fail "accepted a new data dir inside the repository"; fi
+[ ! -e "$inside" ] || fail "created a directory inside the repository"
+if sh "$bench" --scenes "$tmp/scenes" --data-dir "$tmp/data" --out "$inside/out" -- t.exe 2> "$tmp/err"; then fail "accepted a new output dir inside the repository"; fi
+[ ! -e "$inside" ] || fail "created output inside the repository"
+mkdir -p "$tmp/other-clone"
+: > "$tmp/other-clone/.macbox-root"
+if sh "$bench" --scenes "$tmp/scenes" --data-dir "$tmp/other-clone/data" --out "$tmp/out-b" -- t.exe 2> "$tmp/err"; then fail "accepted a data dir inside another clone"; fi
+if sh "$bench" --scenes "$tmp/scenes" --data-dir "$tmp/data" --out "$tmp/other-clone/out" -- t.exe 2> "$tmp/err"; then fail "accepted output inside another clone"; fi
+ln -s "$root" "$tmp/repo-link"
+if sh "$bench" --scenes "$tmp/scenes" --data-dir "$tmp/repo-link/target/missing-data" --out "$tmp/out-c" -- t.exe 2> "$tmp/err"; then fail "accepted a symlink into the repository"; fi
+sh "$bench" --scenes "$tmp/scenes" --data-dir "$tmp/new/data" --out "$tmp/new/out" -- t.exe > /dev/null
+[ -d "$tmp/new/data" ] && [ -f "$tmp/new/out/$(git -C "$root" rev-parse --short HEAD).md" ] || fail "did not create external destinations"
 
 echo "bench-scenes: ok"

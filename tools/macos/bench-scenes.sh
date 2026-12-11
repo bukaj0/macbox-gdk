@@ -82,14 +82,28 @@ done
 [ -n "$DATA_DIR" ] || { echo "bench-scenes: --data-dir <dir> (or MACBOX_DATA_DIR) is required" >&2; exit 2; }
 [ $# -gt 0 ] || { echo "bench-scenes: give the title after --, e.g. -- --preset high /path/to/title.exe" >&2; exit 2; }
 case "$1" in run) echo "bench-scenes: leave 'run' out after --; the harness adds it" >&2; exit 2 ;; esac
-for d in "$DATA_DIR" "$SCENES"; do
-    case "$(cd "$d" 2>/dev/null && pwd)/" in
-        "$ROOT"/*) echo "bench-scenes: $d must be outside the repository (it holds a title's saves)" >&2; exit 2 ;;
-    esac
-done
 [ -n "$LABEL" ] || LABEL=$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo run)
 case "$LABEL" in */*|*" "*) echo "bench-scenes: --label takes no '/' or spaces" >&2; exit 2 ;; esac
 [ -n "$OUT" ] || OUT="/tmp/macbox-bench-$(date +%Y%m%d-%H%M%S)"
+
+# Resolve an existing ancestor before creating anything. Check every parent for
+# a clone marker, including other clones and symlinked paths.
+outside_repo() (
+    original=$1
+    path=$1
+    while [ ! -e "$path" ]; do
+        parent=$(dirname "$path")
+        [ "$parent" != "$path" ] || { echo "bench-scenes: cannot resolve $original" >&2; exit 2; }
+        path=$parent
+    done
+    path=$(cd "$path" 2>/dev/null && pwd -P) || { echo "bench-scenes: cannot resolve $original" >&2; exit 2; }
+    while :; do
+        [ ! -e "$path/.macbox-root" ] || { echo "bench-scenes: $original must be outside the repository" >&2; exit 2; }
+        [ "$path" != / ] || break
+        path=$(dirname "$path")
+    done
+)
+for d in "$DATA_DIR" "$SCENES" "$OUT"; do outside_repo "$d"; done
 mkdir -p "$OUT" "$DATA_DIR"
 
 rows="$OUT/.$LABEL.rows"
